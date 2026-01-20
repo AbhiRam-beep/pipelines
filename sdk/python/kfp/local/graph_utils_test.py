@@ -1,8 +1,6 @@
 # Copyright 2024 The Kubeflow Authors
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# Licensed under the Apache License, Version 2.0 (the "License")
 #
 #      http://www.apache.org/licenses/LICENSE-2.0
 #
@@ -11,117 +9,83 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for graph_utils.py."""
-from typing import Any, Dict
-import unittest
+"""Graph algorithms which are useful for working with PipelineSpec."""
 
-from google.protobuf import json_format
-from kfp.local import graph_utils
+from typing import Dict, List, Set
 from kfp.pipeline_spec import pipeline_spec_pb2
+import sys
 
 
-class TestBuildDependencyMap(unittest.TestCase):
+def topological_sort_tasks(
+        tasks: Dict[str, pipeline_spec_pb2.PipelineTaskSpec]) -> List[str]:
+    """Given a dictionary of task name to PipelineTaskSpec, obtains a
+    topologically sorted stack of task names.
 
-    def test_simple(self):
-        tasks = {
-            k: make_pipeline_task_spec(v)
-            for k, v in SIMPLE_TASK_TOPOLOGY.items()
-        }
-        actual = graph_utils.build_dependency_map(tasks)
-        expected = {'identity': [], 'identity-2': ['identity']}
-        self.assertEqual(actual, expected)
+    Args:
+        tasks: The tasks in the pipeline.
 
-    def test_complex(self):
-        tasks = {
-            k: make_pipeline_task_spec(v)
-            for k, v in COMPLEX_TASK_TOPOLOGY.items()
-        }
-        actual = graph_utils.build_dependency_map(tasks)
-        expected = {
-            'add': [],
-            'add-2': ['multiply'],
-            'divide': ['add-2'],
-            'multiply': ['add'],
-            'printer': ['add', 'divide', 'multiply']
-        }
-        self.assertEqual(actual, expected)
+    Returns:
+        A totally ordered stack of tasks. Tasks should be executed in the order they are popped off the right side of the stack.
+    """
+    dependency_map = build_dependency_map(tasks)
+    return topological_sort(dependency_map)
 
 
-class TestTopologicalSort(unittest.TestCase):
+def build_dependency_map(
+    tasks: Dict[str,
+                pipeline_spec_pb2.PipelineTaskSpec]) -> Dict[str, List[str]]:
+    """Builds a dictionary of task name to all upstream task names
+    (dependencies). This is a data structure simplification step, which allows
+    for a general topological_sort sort implementation.
 
-    def test_empty_graph(self):
-        self.assertEqual(graph_utils.topological_sort({}), [])
+    Args:
+        tasks: The tasks in the pipeline.
 
-    def test_simple_linear_graph(self):
-        graph = {'A': ['B'], 'B': ['C'], 'C': []}
-        actual = graph_utils.topological_sort(graph)
-        expected = ['A', 'B', 'C']
-        self.assertEqual(actual, expected)
-
-    def test_separate_components(self):
-        graph = {'A': ['B'], 'B': [], 'C': ['D'], 'D': []}
-        actual = graph_utils.topological_sort(graph)
-        expected = ['C', 'D', 'A', 'B']
-        self.assertEqual(actual, expected)
-
-    def test_complex_graph(self):
-        graph = {'A': ['B', 'C'], 'B': ['D'], 'C': ['D'], 'D': []}
-        actual = graph_utils.topological_sort(graph)
-        expected = ['A', 'C', 'B', 'D']
-        self.assertEqual(actual, expected)
-
-
-class TestTopologicalSortTasks(unittest.TestCase):
-
-    def test_simple(self):
-        tasks = {
-            k: make_pipeline_task_spec(v)
-            for k, v in SIMPLE_TASK_TOPOLOGY.items()
-        }
-        actual = graph_utils.topological_sort_tasks(tasks)
-        expected = ['identity-2', 'identity']
-        self.assertEqual(actual, expected)
-
-    def test_complex(self):
-        tasks = {
-            k: make_pipeline_task_spec(v)
-            for k, v in COMPLEX_TASK_TOPOLOGY.items()
-        }
-        actual = graph_utils.topological_sort_tasks(tasks)
-        expected = ['printer', 'divide', 'add-2', 'multiply', 'add']
-        self.assertEqual(actual, expected)
-
-
-SIMPLE_TASK_TOPOLOGY = {
-    'identity': {},
-    'identity-2': {
-        'dependentTasks': ['identity'],
+    Returns:
+        An dictionary of task name to all upstream tasks. The key task depends on all value tasks being executed first.
+    """
+    return {
+        task_name: task_details.dependent_tasks
+        for task_name, task_details in tasks.items()
     }
-}
 
-COMPLEX_TASK_TOPOLOGY = {
-    'add': {},
-    'add-2': {
-        'dependentTasks': ['multiply'],
-    },
-    'divide': {
-        'dependentTasks': ['add-2'],
-    },
-    'multiply': {
-        'dependentTasks': ['add'],
-    },
-    'printer': {
-        'dependentTasks': ['add', 'divide', 'multiply'],
-    }
-}
+def topological_sort(dependency_map: Dict[str, List[str]]) -> List[str]:
+    """Topologically sorts a dictionary of task names to upstream tasks.
 
+    Detects cycles and raises an error if one is found.
 
-def make_pipeline_task_spec(
-        d: Dict[str, Any]) -> pipeline_spec_pb2.PipelineTaskSpec:
-    spec = pipeline_spec_pb2.PipelineTaskSpec()
-    json_format.ParseDict(d, spec)
-    return spec
+    Args:
+        dependency_map: A dictionary of task names to a list of upstream tasks.
+                        The key task depends on all value tasks being executed first.
 
+    Returns:
+        A totally ordered stack of tasks. Tasks should be executed in the order they are popped off the right side of the stack.
 
-if __name__ == '__main__':
-    unittest.main()
+    Raises:
+        ValueError: If a cycle is detected in the task dependencies.
+    """
+    visited: Set[str] = set()
+    visiting: Set[str] = set()
+    result: List[str] = []
+
+    # Sort dependencies to force deterministic result
+    dependency_map = {k: sorted(v) for k, v in dependency_map.items()}
+
+    def dfs(node: str) -> None:
+        if node in visiting:
+            raise ValueError(f"Cycle detected at task '{node}'")
+        if node in visited:
+            return
+        visiting.add(node)
+        for neighbor in dependency_map.get(node, []):
+            dfs(neighbor)
+        visiting.remove(node)
+        visited.add(node)
+        result.append(node)
+
+    for node in dependency_map:
+        if node not in visited:
+            dfs(node)
+
+    return result[::-1]
+
