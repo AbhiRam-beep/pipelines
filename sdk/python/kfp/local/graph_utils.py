@@ -14,8 +14,8 @@
 """Graph algorithms which are useful for working with PipelineSpec."""
 
 from typing import Dict, List, Set
-
 from kfp.pipeline_spec import pipeline_spec_pb2
+import sys
 
 
 def topological_sort_tasks(
@@ -51,29 +51,43 @@ def build_dependency_map(
         for task_name, task_details in tasks.items()
     }
 
-
 def topological_sort(dependency_map: Dict[str, List[str]]) -> List[str]:
     """Topologically sorts a dictionary of task names to upstream tasks.
 
+    Detects cycles and raises an error if one is found.
+
     Args:
-        dependency_map: A dictionary of tasks name to a list of upstream tasks. The key task depends on all value tasks being executed first.
+        dependency_map: A dictionary of task names to a list of upstream tasks.
+                        The key task depends on all value tasks being executed first.
 
     Returns:
         A totally ordered stack of tasks. Tasks should be executed in the order they are popped off the right side of the stack.
+
+    Raises:
+        ValueError: If a cycle is detected in the task dependencies.
     """
+    visited: Set[str] = set()
+    visiting: Set[str] = set()
+    result: List[str] = []
+
+    # Sort dependencies to force deterministic result
+    dependency_map = {k: sorted(v) for k, v in dependency_map.items()}
 
     def dfs(node: str) -> None:
+        if node in visiting:
+            raise ValueError(f"Cycle detected at task '{node}'")
+        if node in visited:
+            return
+        visiting.add(node)
+        for neighbor in dependency_map.get(node, []):
+            dfs(neighbor)
+        visiting.remove(node)
         visited.add(node)
-        for neighbor in dependency_map[node]:
-            if neighbor not in visited:
-                dfs(neighbor)
         result.append(node)
 
-    # sort lists to force deterministic result
-    dependency_map = {k: sorted(v) for k, v in dependency_map.items()}
-    visited: Set[str] = set()
-    result = []
     for node in dependency_map:
         if node not in visited:
             dfs(node)
+
     return result[::-1]
+
